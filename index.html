@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>NEON CLICK — Impossible de s'arrêter</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    background: radial-gradient(ellipse at 50% 120%, #1a0533 0%, #0a0118 55%, #050010 100%);
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+    user-select: none; touch-action: manipulation;
+    color: #fff;
+  }
+  canvas#fx { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+
+  header { width: 100%; padding: 14px 18px 0; display: flex; justify-content: space-between; align-items: flex-start; z-index: 10; }
+  .stat { text-align: center; }
+  .stat .label { font-size: 10px; letter-spacing: 2px; color: #8f7bb5; text-transform: uppercase; }
+  .stat .value { font-size: 20px; font-weight: 800; color: #ffd76a; text-shadow: 0 0 12px #ffb70088; }
+
+  #score-zone { text-align: center; margin-top: 2vh; z-index: 10; }
+  #score { font-size: clamp(48px, 12vw, 96px); font-weight: 900; line-height: 1;
+    background: linear-gradient(180deg, #fff, #b78bff); -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 24px #8a5cff66); transition: transform .08s; }
+  #score.punch { transform: scale(1.12); }
+  #per-sec { color: #9d8ac7; font-size: 14px; margin-top: 4px; letter-spacing: 1px; }
+
+  #level-bar { width: min(78vw, 420px); height: 10px; margin: 14px auto 0; background: #1d1136; border-radius: 99px; overflow: hidden; box-shadow: inset 0 0 6px #000; }
+  #level-fill { height: 100%; width: 0%; border-radius: 99px;
+    background: linear-gradient(90deg, #ff4dd8, #8a5cff, #4dfff0); box-shadow: 0 0 14px #c44dffaa; transition: width .25s ease-out; }
+  #level-label { font-size: 11px; letter-spacing: 2px; color: #b9a7e0; margin-top: 6px; }
+
+  #orb-wrap { position: relative; flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; z-index: 10; }
+  .ring { position: absolute; width: 260px; height: 260px; border-radius: 50%; border: 2px solid #7b4dff44; animation: pulse 2s ease-in-out infinite; }
+  .ring.r2 { animation-delay: .6s; width: 300px; height: 300px; }
+  @keyframes pulse { 0% { transform: scale(.85); opacity: .9; } 100% { transform: scale(1.25); opacity: 0; } }
+
+  #orb { width: clamp(150px, 38vw, 210px); height: clamp(150px, 38vw, 210px); border-radius: 50%; cursor: pointer; border: none; position: relative;
+    background: radial-gradient(circle at 35% 30%, #d8b4ff 0%, #8a5cff 35%, #5b2bd9 65%, #2a0f66 100%);
+    box-shadow: 0 0 60px #8a5cffaa, 0 0 140px #6a35ff55, inset 0 -18px 40px #00000066, inset 0 14px 30px #ffffff33;
+    transition: transform .06s; }
+  #orb:active { transform: scale(.92); }
+  #orb::after { content: ''; position: absolute; top: 12%; left: 18%; width: 30%; height: 20%; border-radius: 50%;
+    background: radial-gradient(circle, #ffffffcc, transparent 70%); }
+
+  #combo { position: absolute; top: 8%; font-size: clamp(22px, 6vw, 40px); font-weight: 900; color: #ff4dd8;
+    text-shadow: 0 0 18px #ff4dd8; opacity: 0; pointer-events: none; z-index: 20; }
+  #combo.show { animation: comboPop .7s ease-out; }
+  @keyframes comboPop { 0% { opacity: 0; transform: scale(.4); } 30% { opacity: 1; transform: scale(1.25); } 70% { opacity: 1; transform: scale(1); } 100% { opacity: 0; transform: scale(1.1); } }
+
+  footer { width: 100%; padding: 0 16px 18px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; z-index: 10; }
+  .upgrade { background: #180f30cc; border: 1px solid #4a3580; border-radius: 14px; padding: 10px 14px; min-width: 118px;
+    cursor: pointer; text-align: left; transition: .15s; backdrop-filter: blur(6px); }
+  .upgrade:hover:not(:disabled) { border-color: #b78bff; transform: translateY(-2px); box-shadow: 0 6px 20px #8a5cff44; }
+  .upgrade:disabled { opacity: .38; cursor: not-allowed; }
+  .upgrade .u-name { font-size: 12px; font-weight: 700; letter-spacing: .5px; }
+  .upgrade .u-effect { font-size: 10px; color: #9d8ac7; margin: 2px 0 6px; }
+  .upgrade .u-cost { font-size: 11px; font-weight: 800; color: #ffd76a; }
+
+  .float { position: fixed; font-weight: 900; pointer-events: none; z-index: 30; animation: floatUp 1s ease-out forwards; }
+  @keyframes floatUp { 0% { opacity: 0; transform: translate(-50%, 0) scale(.6); } 20% { opacity: 1; transform: translate(-50%, -14px) scale(1.15); } 100% { opacity: 0; transform: translate(-50%, -90px) scale(1); } }
+
+  #toast-zone { position: fixed; top: 70px; left: 50%; transform: translateX(-50%); z-index: 40; display: flex; flex-direction: column; gap: 8px; align-items: center; }
+  .toast { background: linear-gradient(135deg, #ff9d2e, #ff4dd8); color: #1a0525; font-weight: 900; font-size: 14px; letter-spacing: 1px;
+    padding: 12px 22px; border-radius: 99px; box-shadow: 0 0 30px #ff4dd899; animation: toastIn 2.6s ease forwards; white-space: nowrap; }
+  @keyframes toastIn { 0% { opacity: 0; transform: translateY(-20px) scale(.7); } 10% { opacity: 1; transform: translateY(0) scale(1.08); } 15% { transform: scale(1); } 80% { opacity: 1; } 100% { opacity: 0; transform: translateY(-14px); } }
+
+  #streak { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); font-size: 12px; letter-spacing: 2px; color: #ff9d2e; font-weight: 800; z-index: 10; text-shadow: 0 0 10px #ff9d2e88; }
+
+  body.shake #orb-wrap { animation: shake .18s; }
+  @keyframes shake { 0%,100% { transform: translate(0); } 25% { transform: translate(-5px, 3px); } 50% { transform: translate(4px, -3px); } 75% { transform: translate(-3px, -2px); } }
+
+  #mystery { position: fixed; inset: 0; background: #050010ee; display: none; align-items: center; justify-content: center; flex-direction: column; z-index: 50; }
+  #mystery.open { display: flex; }
+  #mystery-box { font-size: 110px; cursor: pointer; animation: boxShake .5s infinite; filter: drop-shadow(0 0 30px #ffd76a); }
+  @keyframes boxShake { 0%,100% { transform: rotate(-4deg); } 50% { transform: rotate(4deg); } }
+  #mystery-result { font-size: 30px; font-weight: 900; margin-top: 20px; color: #ffd76a; }
+  #mystery-sub { color: #9d8ac7; margin-top: 8px; font-size: 13px; }
+  #mystery-close { margin-top: 26px; background: #8a5cff; border: none; color: #fff; font-weight: 800; padding: 12px 30px; border-radius: 99px; cursor: pointer; font-size: 15px; letter-spacing: 1px; }
+</style>
+</head>
+<body>
+<canvas id="fx"></canvas>
+<div id="streak">🔥 SÉRIE : 0</div>
+
+<header>
+  <div class="stat"><div class="label">Meilleur score</div><div class="value" id="best">0</div></div>
+  <div class="stat"><div class="label">Clics</div><div class="value" id="clicks">0</div></div>
+  <div class="stat"><div class="label">Multiplicateur</div><div class="value" id="mult">×1</div></div>
+</header>
+
+<div id="score-zone">
+  <div id="score">0</div>
+  <div id="per-sec">+0 / sec</div>
+  <div id="level-bar"><div id="level-fill"></div></div>
+  <div id="level-label">NIVEAU 1</div>
+</div>
+
+<div id="orb-wrap">
+  <div class="ring"></div><div class="ring r2"></div>
+  <div id="combo"></div>
+  <button id="orb" aria-label="Cliquer"></button>
+</div>
+
+<footer>
+  <button class="upgrade" id="up-auto"><div class="u-name">🤖 Auto-Click</div><div class="u-effect">+1 / sec par niveau</div><div class="u-cost">100 ⚡</div></button>
+  <button class="upgrade" id="up-power"><div class="u-name">💪 Puissance</div><div class="u-effect">+1 par clic par niveau</div><div class="u-cost">50 ⚡</div></button>
+  <button class="upgrade" id="up-luck"><div class="u-name">🍀 Chance</div><div class="u-effect">Crits plus fréquents</div><div class="u-cost">250 ⚡</div></button>
+</footer>
+
+<div id="toast-zone"></div>
+
+<div id="mystery">
+  <div id="mystery-box">🎁</div>
+  <div id="mystery-result"></div>
+  <div id="mystery-sub">Récompense mystère — clique la boîte !</div>
+  <button id="mystery-close">CONTINUER</button>
+</div>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const state = {
+    score: 0, best: 0, clicks: 0, level: 1, xp: 0,
+    autoLvl: 0, powerLvl: 0, luckLvl: 0,
+    combo: 0, lastClick: 0, streak: 0, nextBox: 25
+  };
+  const KEY = 'neon-click-save';
+  try { Object.assign(state, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
+
+  const save = () => localStorage.setItem(KEY, JSON.stringify(state));
+  const perClick = () => 1 + state.powerLvl;
+  const perSec = () => state.autoLvl;
+  const critChance = () => 0.04 + state.luckLvl * 0.02;
+  const comboMult = () => 1 + Math.min(state.combo, 20) * 0.1;
+  const xpNeed = () => 50 * state.level;
+
+  let AC = null;
+  const sound = (freq, dur = .1, type = 'sine', vol = .18) => {
+    try {
+      AC = AC || new (window.AudioContext || window.webkitAudioContext)();
+      const o = AC.createOscillator(), g = AC.createGain();
+      o.type = type; o.frequency.value = freq;
+      g.gain.setValueAtTime(vol, AC.currentTime);
+      g.gain.exponentialRampToValueAtTime(.001, AC.currentTime + dur);
+      o.connect(g).connect(AC.destination); o.start(); o.stop(AC.currentTime + dur);
+    } catch (e) {}
+  };
+  const arp = (base, steps, gap = 60, type = 'square') => steps.forEach((s, i) =>
+    setTimeout(() => sound(base * Math.pow(1.19, s), .09, type, .14), i * gap));
+
+  const canvas = $('fx'), ctx = canvas.getContext('2d');
+  let particles = [];
+  const resize = () => { canvas.width = innerWidth; canvas.height = innerHeight; };
+  resize(); addEventListener('resize', resize);
+  const burst = (x, y, color, n = 14, power = 6) => {
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, v = power * (.4 + Math.random());
+      particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 2, life: 1, color,
+        size: 2 + Math.random() * 4 });
+    }
+  };
+  const tick = () => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    particles = particles.filter(p => p.life > 0);
+    for (const p of particles) {
+      p.x += p.vx; p.y += p.vy; p.vy += .25; p.life -= .02;
+      ctx.globalAlpha = Math.max(p.life, 0); ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, 7); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    requestAnimationFrame(tick);
+  };
+  tick();
+
+  const fmt = n => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : Math.floor(n);
+
+  const floatText = (txt, color, x, y) => {
+    const el = document.createElement('div');
+    el.className = 'float'; el.textContent = txt;
+    el.style.cssText = `left:${x}px;top:${y}px;color:${color};font-size:${txt.includes('CRIT') ? 30 : 20}px;text-shadow:0 0 14px ${color}`;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 1000);
+  };
+
+  const toast = txt => {
+    const el = document.createElement('div');
+    el.className = 'toast'; el.textContent = txt;
+    $('toast-zone').appendChild(el);
+    setTimeout(() => el.remove(), 2600);
+  };
+
+  const unlocked = new Set();
+  const checkAchievements = () => {
+    if (state.score >= 100 && !unlocked.has(100)) { unlocked.add(100); toast('🏆 PREMIER PALIER : 100 !'); arp(440, [0, 4, 7, 12]); }
+    if (state.score >= 1000 && !unlocked.has(1000)) { unlocked.add(1000); toast('💎 LÉGENDE : 1 000 !'); arp(550, [0, 4, 7, 12, 16]); }
+    if (state.clicks >= 500 && !unlocked.has(500)) { unlocked.add(500); toast('🖱️ 500 CLICS — MAIN EN OR'); }
+    if (state.combo >= 20 && !unlocked.has('c20')) { unlocked.add('c20'); toast('🔥 COMBO MAX !'); }
+  };
+
+  const refresh = () => {
+    $('score').textContent = fmt(state.score);
+    $('best').textContent = fmt(state.best);
+    $('clicks').textContent = fmt(state.clicks);
+    $('mult').textContent = '×' + comboMult().toFixed(1);
+    $('per-sec').textContent = '+' + perSec() + ' / sec';
+    $('level-fill').style.width = Math.min(100, state.xp / xpNeed() * 100) + '%';
+    $('level-label').textContent = 'NIVEAU ' + state.level;
+    $('streak').textContent = '🔥 SÉRIE : ' + state.streak;
+    const costs = { 'up-auto': 100 * Math.pow(1.6, state.autoLvl), 'up-power': 50 * Math.pow(1.6, state.powerLvl), 'up-luck': 250 * Math.pow(1.7, state.luckLvl) };
+    for (const [id, c] of Object.entries(costs)) {
+      const b = $(id); b.querySelector('.u-cost').textContent = fmt(c) + ' ⚡'; b.disabled = state.score < c;
+    }
+    save();
+  };
+
+  const openMystery = () => {
+    $('mystery').classList.add('open');
+    $('mystery-result').textContent = '';
+    sound(300, .3, 'triangle');
+  };
+
+  $('mystery-box').addEventListener('click', () => {
+    const roll = Math.random();
+    let gain, msg;
+    if (roll < .05) { gain = Math.max(500, state.level * 300); msg = '🎉 JACKPOT !! +' + fmt(gain); arp(600, [0, 4, 7, 12, 16, 19], 50); }
+    else if (roll < .3) { gain = state.level * 60; msg = '✨ RARE ! +' + fmt(gain); arp(500, [0, 4, 7, 12]); }
+    else { gain = state.level * 20; msg = '+' + fmt(gain); arp(400, [0, 4]); }
+    state.score += gain;
+    $('mystery-result').textContent = msg;
+    $('mystery-box').textContent = '💥';
+    burst(innerWidth / 2, innerHeight / 2, '#ffd76a', 60, 12);
+    checkAchievements(); refresh();
+  }, { once: false });
+
+  $('mystery-close').addEventListener('click', () => {
+    $('mystery').classList.remove('open');
+    $('mystery-box').textContent = '🎁';
+    state.nextBox = state.clicks + 30 + Math.floor(Math.random() * 40);
+    save();
+  });
+
+  const click = e => {
+    const now = performance.now();
+    state.combo = now - state.lastClick < 900 ? state.combo + 1 : 1;
+    state.lastClick = now;
+    state.clicks++;
+
+    let gain = perClick() * comboMult();
+    const crit = Math.random() < critChance();
+    if (crit) { gain *= 10; state.combo += 3; }
+
+    state.score += gain;
+    state.best = Math.max(state.best, Math.floor(state.score));
+    state.xp += gain;
+
+    const col = crit ? '#ffd76a' : '#b78bff';
+    floatText((crit ? '⚡ CRIT +' : '+') + fmt(gain), col, e.clientX || innerWidth / 2, e.clientY || innerHeight / 2);
+    burst(e.clientX || innerWidth / 2, e.clientY || innerHeight / 2, crit ? '#ffd76a' : '#8a5cff', crit ? 30 : 10, crit ? 10 : 5);
+
+    $('score').classList.remove('punch'); void $('score').offsetWidth; $('score').classList.add('punch');
+    if (state.combo >= 5 && state.combo % 5 === 0) {
+      const c = $('combo');
+      c.textContent = 'COMBO ×' + state.combo + ' !';
+      c.classList.remove('show'); void c.offsetWidth; c.classList.add('show');
+      sound(300 + state.combo * 12, .12, 'sawtooth');
+    } else {
+      sound(crit ? 900 : 420 + Math.min(state.combo, 15) * 30, .07, crit ? 'square' : 'sine', .15);
+    }
+    if (crit) { document.body.classList.remove('shake'); void document.body.offsetWidth; document.body.classList.add('shake'); }
+    if (navigator.vibrate) navigator.vibrate(crit ? 40 : 10);
+
+    if (state.xp >= xpNeed()) {
+      state.xp -= xpNeed(); state.level++;
+      toast('🚀 NIVEAU ' + state.level + ' ATTEINT !');
+      arp(500, [0, 4, 7, 12]);
+    }
+    if (state.clicks >= state.nextBox) {
+      state.streak++;
+      if (state.streak % 3 === 0) openMystery();
+      else { toast('🎁 Boîte mystère dans ' + (30 + Math.floor(Math.random() * 40)) + ' clics !'); state.nextBox = state.clicks + 30 + Math.floor(Math.random() * 40); }
+    }
+    checkAchievements(); refresh();
+  };
+
+  $('orb').addEventListener('pointerdown', click);
+  document.addEventListener('keydown', e => {
+    if (e.code === 'Space' && !$('mystery').classList.contains('open')) {
+      e.preventDefault();
+      click({ clientX: innerWidth / 2, clientY: innerHeight / 2 });
+    }
+  });
+
+  setInterval(() => {
+    if (state.autoLvl > 0) {
+      const g = perSec();
+      state.score += g; state.xp += g * .5;
+      state.best = Math.max(state.best, Math.floor(state.score));
+      refresh();
+    }
+    if (state.combo > 0 && performance.now() - state.lastClick > 2000) { state.combo = 0; refresh(); }
+  }, 1000);
+
+  const buy = (key, base) => () => {
+    const cost = base * Math.pow(key === 'luck' ? 1.7 : 1.6, state[key]);
+    if (state.score >= cost) {
+      state.score -= cost; state[key]++;
+      arp(500, [0, 7, 12]); toast('⬆️ AMÉLIORATION NIV. ' + state[key] + ' !');
+      refresh();
+    }
+  };
+  $('up-auto').addEventListener('click', buy('autoLvl', 100));
+  $('up-power').addEventListener('click', buy('powerLvl', 50));
+  $('up-luck').addEventListener('click', buy('luckLvl', 250));
+
+  refresh();
+})();
+</script>
+</body>
+</html>
