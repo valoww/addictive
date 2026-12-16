@@ -8,10 +8,12 @@
   * { margin: 0; padding: 0; box-sizing: border-box; }
   html, body { height: 100%; overflow: hidden; background: #050208; }
   canvas { position: fixed; inset: 0; display: block; }
+  #vignette { position: fixed; inset: 0; pointer-events: none; z-index: 6;
+    background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.55) 100%); }
   #hint { position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
     color: #fff; opacity: .28; font-family: 'Segoe UI', system-ui, sans-serif;
     font-size: 12px; letter-spacing: 3px; text-transform: uppercase; pointer-events: none;
-    transition: opacity 1.2s; }
+    transition: opacity 1.2s; z-index: 7; }
   #hint.fade { opacity: 0; }
   #meter { position: fixed; bottom: 0; left: 0; height: 3px; width: 0%;
     background: linear-gradient(90deg, #ff4dd8, #ffd76a, #4dfff0);
@@ -23,15 +25,18 @@
     transition: opacity .3s; text-transform: uppercase; }
   .corner:hover { opacity: .8; }
   #sound { right: 16px; }
+  #mic { right: 110px; }
   #play { left: 16px; text-decoration: none; display: inline-block; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="vignette"></div>
 <div id="hint">bouge · clique · maintiens · double-clic</div>
 <div id="meter"></div>
 <div id="flash-ovr"></div>
 <a class="corner" id="play" href="jeu.html">jouer</a>
+<button class="corner" id="mic">🎤 micro</button>
 <button class="corner" id="sound">♪ son</button>
 <script>
 (() => {
@@ -82,8 +87,9 @@
 
   const N = Math.min(4200, Math.max(1400, Math.floor(innerWidth * innerHeight / 420)));
   const px = new Float32Array(N), py = new Float32Array(N),
+        ox = new Float32Array(N), oy = new Float32Array(N),
         vx = new Float32Array(N), vy = new Float32Array(N),
-        ph = new Float32Array(N), sz = new Float32Array(N);
+        ph = new Float32Array(N), sz = new Float32Array(N), dz = new Float32Array(N);
 
   const mouse = { x: W / 2, y: H / 2, vx: 0, vy: 0, down: false, active: false };
 
@@ -98,6 +104,24 @@
   let flowScale = 0.0016, targetFlow = flowScale;
   let speed = 1.4, targetSpeed = speed;
   let rainbow = 0, vortex = 0, beat = 0;
+  let micLevel = 0;
+
+  const MODES = ['flow', 'kaleido', 'warp', 'web'];
+  let mode = 'flow', modeIdx = 0, modeName = '';
+  function setMode(i) {
+    modeIdx = ((i % MODES.length) + MODES.length) % MODES.length;
+    mode = MODES[modeIdx];
+    modeName = mode;
+  }
+
+  const WELLS = 3;
+  const wellA = new Float32Array(WELLS), wellR = new Float32Array(WELLS),
+        wellS = new Float32Array(WELLS), wellF = new Float32Array(WELLS);
+  for (let i = 0; i < WELLS; i++) {
+    wellA[i] = Math.random() * TAU; wellR[i] = 120 + Math.random() * 240;
+    wellS[i] = (.002 + Math.random() * .004) * (Math.random() < .5 ? -1 : 1);
+    wellF[i] = 40 + Math.random() * 70;
+  }
 
   const BOK = 42;
   const bx = new Float32Array(BOK), by = new Float32Array(BOK),
@@ -114,15 +138,23 @@
   initBokeh();
 
   function spawn(i, anywhere) {
-    if (anywhere) { px[i] = Math.random() * W; py[i] = Math.random() * H; }
+    if (anywhere || mode !== 'warp') { px[i] = Math.random() * W; py[i] = Math.random() * H; }
     else {
-      const a = Math.random() * TAU, r = 40 + Math.random() * Math.min(W, H) * .5;
+      const a = Math.random() * TAU, r = Math.random() * 60;
       px[i] = W / 2 + Math.cos(a) * r; py[i] = H / 2 + Math.sin(a) * r;
     }
     vx[i] = 0; vy[i] = 0; ph[i] = Math.random(); sz[i] = .6 + Math.random() * 1.9;
+    dz[i] = .4 + Math.random() * .6;
   }
   function initParticles() { for (let i = 0; i < N; i++) spawn(i, true); }
   initParticles();
+
+  const KSEG = 6;
+  const KCOUNT = 650;
+  const kIdx = new Uint32Array(KCOUNT);
+  for (let i = 0; i < KCOUNT; i++) kIdx[i] = Math.floor(Math.random() * N);
+  const WEB = [];
+  for (let i = 0; i < N; i += 14) WEB.push(i);
 
   addEventListener('pointermove', e => {
     mouse.vx = e.clientX - mouse.x; mouse.vy = e.clientY - mouse.y;
@@ -209,7 +241,7 @@
   setTimeout(shootingStar, 3000);
 
   const chords = [[220, 277, 330], [196, 247, 294], [262, 330, 392], [175, 220, 262]];
-  let AC = null, padOn = false, padNodes = null;
+  let AC = null, padOn = false, padNodes = null, analyser = null, micData = null, micOn = false;
   function ensureAC() { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); return AC; }
   function playChord() {
     if (!padOn) return;
@@ -270,20 +302,43 @@
   }
   document.getElementById('sound').addEventListener('click', togglePad);
 
+  async function toggleMic() {
+    if (micOn) {
+      if (micStream) { micStream.getTracks().forEach(tr => tr.stop()); micStream = null; }
+      analyser = null; micOn = false; micLevel = 0;
+      return;
+    }
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ac = ensureAC();
+      const src = ac.createMediaStreamSource(micStream);
+      analyser = ac.createAnalyser();
+      analyser.fftSize = 256;
+      micData = new Uint8Array(analyser.frequencyBinCount);
+      src.connect(analyser);
+      micOn = true;
+    } catch (e) {}
+  }
+  let micStream = null;
+  document.getElementById('mic').addEventListener('click', toggleMic);
+
   function autoEvent() {
     const roll = Math.random();
-    if (roll < .4) {
+    if (roll < .3) {
       pal = (pal + 1 + Math.floor(Math.random() * (PALETTES.length - 1))) % PALETTES.length;
       targetShift = hueShift + 360;
-    } else if (roll < .65) {
+    } else if (roll < .5) {
       targetFlow = 0.0008 + Math.random() * 0.0022;
       targetSpeed = 0.8 + Math.random() * 1.8;
-    } else if (roll < .85) {
+    } else if (roll < .68) {
       burst(Math.random() * W, Math.random() * H, 1.2);
       vortex = 1;
       setTimeout(() => { vortex = 0; }, 4000);
-    } else {
+    } else if (roll < .82) {
       blackHole(Math.random() * W, Math.random() * H);
+    } else {
+      setMode(modeIdx + 1);
+      initParticles();
     }
     setTimeout(autoEvent, 12000 + Math.random() * 20000);
   }
@@ -298,13 +353,27 @@
     beat = (beat + .016) % TAU;
     heat = Math.max(0, heat - .12);
 
+    if (micOn && analyser) {
+      analyser.getByteFrequencyData(micData);
+      let sum = 0;
+      for (let i = 0; i < 12; i++) sum += micData[i];
+      const lvl = sum / (12 * 255);
+      micLevel += (lvl - micLevel) * .2;
+    } else {
+      micLevel *= .95;
+    }
+    const bass = micLevel;
+
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = 'rgba(5, 2, 8, 0.07)';
     ctx.fillRect(0, 0, W, H);
     ctx.globalCompositeOperation = 'lighter';
 
-    const pulse = .85 + Math.sin(beat) * .15;
+    const pulse = (.82 + Math.sin(beat) * .12 + bass * .55);
     const mx = mouse.x, my = mouse.y;
+    const cx = W / 2, cy = H / 2;
+
+    for (let i = 0; i < WELLS; i++) wellA[i] += wellS[i] * speed;
 
     for (let i = 0; i < BOK; i++) {
       bvx[i] += noise2(bx[i] * .001 + t, by[i] * .001) * .008;
@@ -314,11 +383,11 @@
       if (bx[i] < -br[i]) bx[i] = W + br[i]; else if (bx[i] > W + br[i]) bx[i] = -br[i];
       if (by[i] < -br[i]) by[i] = H + br[i]; else if (by[i] > H + br[i]) by[i] = -br[i];
       const hue = rainbow ? (t * 900 + bh[i] * 360) % 360 : (PALETTES[pal].h + bh[i] * PALETTES[pal].spread + hueShift) % 360;
-      const g = ctx.createRadialGradient(bx[i], by[i], 0, bx[i], by[i], br[i]);
+      const g = ctx.createRadialGradient(bx[i], by[i], 0, bx[i], by[i], br[i] * (1 + bass * .4));
       g.addColorStop(0, `hsla(${hue}, 80%, 60%, ${.05 * pulse})`);
       g.addColorStop(1, 'hsla(0, 0%, 0%, 0)');
       ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(bx[i], by[i], br[i], 0, TAU); ctx.fill();
+      ctx.beginPath(); ctx.arc(bx[i], by[i], br[i] * (1 + bass * .4), 0, TAU); ctx.fill();
     }
 
     trail.push([mx, my]);
@@ -336,9 +405,27 @@
     }
 
     for (let i = 0; i < N; i++) {
+      ox[i] = px[i]; oy[i] = py[i];
       const a = noise2(px[i] * flowScale + t * .6, py[i] * flowScale - t * .4) * TAU * 1.5;
-      vx[i] += Math.cos(a) * .12 * speed;
-      vy[i] += Math.sin(a) * .12 * speed;
+      vx[i] += Math.cos(a) * .12 * speed * (1 + bass * 1.5);
+      vy[i] += Math.sin(a) * .12 * speed * (1 + bass * 1.5);
+
+      if (mode === 'warp') {
+        const dx = cx - px[i], dy = cy - py[i];
+        const d = Math.sqrt(dx * dx + dy * dy) + .01;
+        vx[i] -= (dx / d) * .9; vy[i] -= (dy / d) * .9;
+      } else {
+        for (let w = 0; w < WELLS; w++) {
+          const wx = cx + Math.cos(wellA[w]) * wellR[w] * 2, wy = cy + Math.sin(wellA[w]) * wellR[w];
+          const dx = wx - px[i], dy = wy - py[i], d2 = dx * dx + dy * dy;
+          if (d2 < 90000) {
+            const d = Math.sqrt(d2) + .01;
+            const f = wellF[w] / (d + 40);
+            vx[i] += (dx / d) * f * .04; vy[i] += (dy / d) * f * .04;
+            vx[i] += (-dy / d) * f * .05; vy[i] += (dx / d) * f * .05;
+          }
+        }
+      }
 
       if (mouse.active) {
         const dx = mx - px[i], dy = my - py[i], d2 = dx * dx + dy * dy;
@@ -354,7 +441,7 @@
         }
       }
       if (vortex) {
-        const dx = W / 2 - px[i], dy = H / 2 - py[i], d = Math.sqrt(dx * dx + dy * dy) + .01;
+        const dx = cx - px[i], dy = cy - py[i], d = Math.sqrt(dx * dx + dy * dy) + .01;
         vx[i] += (-dy / d) * .5; vy[i] += (dx / d) * .5;
         vx[i] += (dx / d) * .18; vy[i] += (dy / d) * .18;
       }
@@ -371,18 +458,72 @@
       vx[i] *= .94; vy[i] *= .94;
       px[i] += vx[i]; py[i] += vy[i];
 
-      if (px[i] < -20) px[i] = W + 20; else if (px[i] > W + 20) px[i] = -20;
-      if (py[i] < -20) py[i] = H + 20; else if (py[i] > H + 20) py[i] = -20;
+      if (mode === 'warp') {
+        const dx = px[i] - cx, dy = py[i] - cy;
+        if (dx * dx + dy * dy > Math.pow(Math.max(W, H) * .75, 2)) {
+          const an = Math.random() * TAU, r = Math.random() * 50;
+          px[i] = cx + Math.cos(an) * r; py[i] = cy + Math.sin(an) * r;
+          vx[i] *= .2; vy[i] *= .2;
+        }
+      } else {
+        if (px[i] < -20) px[i] = W + 20; else if (px[i] > W + 20) px[i] = -20;
+        if (py[i] < -20) py[i] = H + 20; else if (py[i] > H + 20) py[i] = -20;
+      }
 
       const hue = rainbow ? (t * 1200 + ph[i] * 120) % 360 : (PALETTES[pal].h + noise2(px[i] * .004, py[i] * .004 + 50) * PALETTES[pal].spread + hueShift) % 360;
       const alpha = (.05 + ph[i] * .1) * pulse * (1 + rainbow * .8);
       ctx.fillStyle = `hsla(${hue}, ${PALETTES[pal].sat}%, ${55 + ph[i] * 20}%, ${alpha})`;
-      if (sz[i] < 1.1) {
+      if (mode === 'warp' && (vx[i] * vx[i] + vy[i] * vy[i]) > 4) {
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = sz[i];
+        ctx.beginPath();
+        ctx.moveTo(ox[i], oy[i]);
+        ctx.lineTo(px[i], py[i]);
+        ctx.stroke();
+      } else if (sz[i] < 1.1) {
         ctx.fillRect(px[i], py[i], sz[i] + .5, sz[i] + .5);
       } else {
         ctx.beginPath();
         ctx.arc(px[i], py[i], sz[i], 0, TAU);
         ctx.fill();
+      }
+    }
+
+    if (mode === 'web') {
+      ctx.lineWidth = .5;
+      for (let a = 0; a < WEB.length; a++) {
+        const i = WEB[a];
+        for (let b = a + 1; b < WEB.length; b++) {
+          const j = WEB[b];
+          const dx = px[i] - px[j], dy = py[i] - py[j];
+          const d2 = dx * dx + dy * dy;
+          if (d2 < 5200) {
+            const al = (1 - d2 / 5200) * .16 * pulse;
+            ctx.strokeStyle = `hsla(${(rainbow ? t * 900 : PALETTES[pal].h + hueShift + 60) % 360}, 80%, 70%, ${al})`;
+            ctx.beginPath();
+            ctx.moveTo(px[i], py[i]);
+            ctx.lineTo(px[j], py[j]);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    if (mode === 'kaleido') {
+      for (let s = 0; s < KSEG; s++) {
+        const rot = (s / KSEG) * TAU + t * 2;
+        const cosR = Math.cos(rot), sinR = Math.sin(rot);
+        for (let k = 0; k < KCOUNT; k++) {
+          const i = kIdx[k];
+          const dx = px[i] - cx, dy = py[i] - cy;
+          const rx = dx * cosR - dy * sinR + cx;
+          const ry = dx * sinR + dy * cosR + cy;
+          const hue = (rainbow ? t * 1200 : PALETTES[pal].h + hueShift + s * (360 / KSEG)) % 360;
+          ctx.fillStyle = `hsla(${hue}, ${PALETTES[pal].sat}%, 65%, ${(.03 + ph[i] * .05) * pulse})`;
+          ctx.beginPath();
+          ctx.arc(rx, ry, sz[i] * 1.3, 0, TAU);
+          ctx.fill();
+        }
       }
     }
 
