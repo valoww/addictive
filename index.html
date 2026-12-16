@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>FLUX — impossible de détacher le regard</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; overflow: hidden; background: #050208; }
+  canvas { position: fixed; inset: 0; display: block; }
+  #vignette { position: fixed; inset: 0; pointer-events: none; z-index: 6;
+    background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.55) 100%); }
+  #hint { position: fixed; top: 18px; left: 50%; transform: translateX(-50%);
+    color: #fff; opacity: .28; font-family: 'Segoe UI', system-ui, sans-serif;
+    font-size: 12px; letter-spacing: 3px; text-transform: uppercase; pointer-events: none;
+    transition: opacity 1.2s; z-index: 7; }
+  #hint.fade { opacity: 0; }
+  #meter { position: fixed; bottom: 0; left: 0; height: 3px; width: 0%;
+    background: linear-gradient(90deg, #ff4dd8, #ffd76a, #4dfff0);
+    box-shadow: 0 0 12px #ff4dd8; transition: width .15s; z-index: 9; }
+  #flash-ovr { position: fixed; inset: 0; background: #fff; opacity: 0; pointer-events: none; z-index: 8; }
+  .corner { position: fixed; bottom: 16px; z-index: 10; font-family: 'Segoe UI', system-ui, sans-serif;
+    font-size: 11px; letter-spacing: 2px; color: #fff; opacity: .25; cursor: pointer;
+    background: none; border: 1px solid #ffffff33; border-radius: 99px; padding: 8px 16px;
+    transition: opacity .3s; text-transform: uppercase; }
+  .corner:hover { opacity: .8; }
+  #sound { right: 16px; }
+  #mic { right: 110px; }
+  #play { left: 16px; text-decoration: none; display: inline-block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="vignette"></div>
+<div id="hint">bouge · clique · maintiens · double-clic</div>
+<div id="meter"></div>
+<div id="flash-ovr"></div>
+<a class="corner" id="play" href="jeu.html">jouer</a>
+<button class="corner" id="mic">🎤 micro</button>
+<button class="corner" id="sound">♪ son</button>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  let W, H, DPR;
+
+  const resize = () => {
+    DPR = Math.min(devicePixelRatio || 1, 1.75);
+    W = innerWidth; H = innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.fillStyle = '#050208'; ctx.fillRect(0, 0, W, H);
+  };
+  resize();
+  addEventListener('resize', () => { resize(); initParticles(); });
+
+  const TAU = Math.PI * 2;
+
+  const grad3 = [[1,1,0],[-1,1,0],[1,-1,0],[-1,-1,0],[1,0,1],[-1,0,1],[1,0,-1],[-1,0,-1],[0,1,1],[0,-1,1],[0,1,-1],[0,-1,-1]];
+  const p = new Uint8Array(256);
+  {
+    let seed = 1337;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let i = 0; i < 256; i++) p[i] = i;
+    for (let i = 255; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); const t = p[i]; p[i] = p[j]; p[j] = t; }
+  }
+  const perm = new Uint8Array(512), permMod12 = new Uint8Array(512);
+  for (let i = 0; i < 512; i++) { perm[i] = p[i & 255]; permMod12[i] = perm[i] % 12; }
+  const F2 = 0.5 * (Math.sqrt(3) - 1), G2 = (3 - Math.sqrt(3)) / 6;
+
+  function noise2(xin, yin) {
+    let n0 = 0, n1 = 0, n2 = 0;
+    const s = (xin + yin) * F2, i = Math.floor(xin + s), j = Math.floor(yin + s);
+    const t = (i + j) * G2, X0 = i - t, Y0 = j - t, x0 = xin - X0, y0 = yin - Y0;
+    const i1 = x0 > y0 ? 1 : 0, j1 = x0 > y0 ? 0 : 1;
+    const x1 = x0 - i1 + G2, y1 = y0 - j1 + G2, x2 = x0 - 1 + 2 * G2, y2 = y0 - 1 + 2 * G2;
+    const ii = i & 255, jj = j & 255;
+    let t0 = 0.5 - x0 * x0 - y0 * y0;
+    if (t0 >= 0) { const gi0 = permMod12[ii + perm[jj]]; t0 *= t0; n0 = t0 * t0 * (grad3[gi0][0] * x0 + grad3[gi0][1] * y0); }
+    let t1 = 0.5 - x1 * x1 - y1 * y1;
+    if (t1 >= 0) { const gi1 = permMod12[ii + i1 + perm[jj + j1]]; t1 *= t1; n1 = t1 * t1 * (grad3[gi1][0] * x1 + grad3[gi1][1] * y1); }
+    let t2 = 0.5 - x2 * x2 - y2 * y2;
+    if (t2 >= 0) { const gi2 = permMod12[ii + 1 + perm[jj + 1]]; t2 *= t2; n2 = t2 * t2 * (grad3[gi2][0] * x2 + grad3[gi2][1] * y2); }
+    return 70 * (n0 + n1 + n2);
+  }
+
+  const N = Math.min(4200, Math.max(1400, Math.floor(innerWidth * innerHeight / 420)));
+  const px = new Float32Array(N), py = new Float32Array(N),
+        ox = new Float32Array(N), oy = new Float32Array(N),
+        vx = new Float32Array(N), vy = new Float32Array(N),
+        ph = new Float32Array(N), sz = new Float32Array(N), dz = new Float32Array(N);
+
+  const mouse = { x: W / 2, y: H / 2, vx: 0, vy: 0, down: false, active: false };
+
+  const PALETTES = [
+    { h: 275, spread: 60, sat: 85 },
+    { h: 330, spread: 50, sat: 90 },
+    { h: 180, spread: 70, sat: 80 },
+    { h: 30,  spread: 45, sat: 95 },
+    { h: 120, spread: 60, sat: 70 }
+  ];
+  let pal = 0, hueShift = 0, targetShift = 0;
+  let flowScale = 0.0016, targetFlow = flowScale;
+  let speed = 1.4, targetSpeed = speed;
+  let rainbow = 0, vortex = 0, beat = 0;
+  let micLevel = 0;
+
+  const MODES = ['flow', 'kaleido', 'warp', 'web'];
+  let mode = 'flow', modeIdx = 0, modeName = '';
+  function setMode(i) {
+    modeIdx = ((i % MODES.length) + MODES.length) % MODES.length;
+    mode = MODES[modeIdx];
+    modeName = mode;
+  }
+
+  const WELLS = 3;
+  const wellA = new Float32Array(WELLS), wellR = new Float32Array(WELLS),
+        wellS = new Float32Array(WELLS), wellF = new Float32Array(WELLS);
+  for (let i = 0; i < WELLS; i++) {
+    wellA[i] = Math.random() * TAU; wellR[i] = 120 + Math.random() * 240;
+    wellS[i] = (.002 + Math.random() * .004) * (Math.random() < .5 ? -1 : 1);
+    wellF[i] = 40 + Math.random() * 70;
+  }
+
+  const BOK = 42;
+  const bx = new Float32Array(BOK), by = new Float32Array(BOK),
+        bvx = new Float32Array(BOK), bvy = new Float32Array(BOK),
+        br = new Float32Array(BOK), bh = new Float32Array(BOK);
+  function initBokeh() {
+    for (let i = 0; i < BOK; i++) {
+      bx[i] = Math.random() * W; by[i] = Math.random() * H;
+      const a = Math.random() * TAU, v = .2 + Math.random() * .5;
+      bvx[i] = Math.cos(a) * v; bvy[i] = Math.sin(a) * v;
+      br[i] = 50 + Math.random() * 130; bh[i] = Math.random();
+    }
+  }
+  initBokeh();
+
+  function spawn(i, anywhere) {
+    if (anywhere || mode !== 'warp') { px[i] = Math.random() * W; py[i] = Math.random() * H; }
+    else {
+      const a = Math.random() * TAU, r = Math.random() * 60;
+      px[i] = W / 2 + Math.cos(a) * r; py[i] = H / 2 + Math.sin(a) * r;
+    }
+    vx[i] = 0; vy[i] = 0; ph[i] = Math.random(); sz[i] = .6 + Math.random() * 1.9;
+    dz[i] = .4 + Math.random() * .6;
+  }
+  function initParticles() { for (let i = 0; i < N; i++) spawn(i, true); }
+  initParticles();
+
+  const KSEG = 6;
+  const KCOUNT = 650;
+  const kIdx = new Uint32Array(KCOUNT);
+  for (let i = 0; i < KCOUNT; i++) kIdx[i] = Math.floor(Math.random() * N);
+  const WEB = [];
+  for (let i = 0; i < N; i += 14) WEB.push(i);
+
+  addEventListener('pointermove', e => {
+    mouse.vx = e.clientX - mouse.x; mouse.vy = e.clientY - mouse.y;
+    mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true;
+    document.getElementById('hint').classList.add('fade');
+  });
+  addEventListener('pointerdown', e => {
+    mouse.down = true; burst(e.clientX, e.clientY, 1);
+    clickHeat();
+  });
+  addEventListener('pointerup', () => { mouse.down = false; });
+  addEventListener('dblclick', e => blackHole(e.clientX, e.clientY));
+  addEventListener('pointerleave', () => { mouse.active = false; });
+
+  const trail = [];
+  let heat = 0;
+
+  function clickHeat() {
+    heat = Math.min(100, heat + 9);
+    if (heat >= 100) overdrive();
+  }
+  function overdrive() {
+    heat = 0;
+    rainbow = 1;
+    setTimeout(() => { rainbow = 0; }, 6000);
+    const ov = document.getElementById('flash-ovr');
+    ov.style.transition = 'none'; ov.style.opacity = '.5';
+    requestAnimationFrame(() => { ov.style.transition = 'opacity 1.2s'; ov.style.opacity = '0'; });
+    targetSpeed = 3.2; targetFlow = 0.0026;
+    setTimeout(() => { targetSpeed = 1.4; targetFlow = 0.0016; }, 6000);
+    playRiser();
+  }
+
+  let holes = [];
+  function blackHole(x, y) {
+    holes.push({ x, y, t: 0, phase: 0 });
+    playDrop();
+  }
+
+  function burst(x, y, power) {
+    for (let i = 0; i < N; i++) {
+      const dx = px[i] - x, dy = py[i] - y, d = Math.sqrt(dx * dx + dy * dy) + .01;
+      const f = 900 * power / (d + 60);
+      vx[i] += (dx / d) * f; vy[i] += (dy / d) * f;
+    }
+    for (let i = 0; i < BOK; i++) {
+      const dx = bx[i] - x, dy = by[i] - y, d = Math.sqrt(dx * dx + dy * dy) + .01;
+      bvx[i] += (dx / d) * 6 * power / (d / 80 + 1);
+      bvy[i] += (dy / d) * 6 * power / (d / 80 + 1);
+    }
+    flashes.push({ x, y, r: 5, life: 1 });
+    filaments(x, y);
+    playChord();
+  }
+
+  let flashes = [], filams = [];
+  function filaments(x, y) {
+    const n = 5 + Math.floor(Math.random() * 4);
+    for (let k = 0; k < n; k++) {
+      const pts = [[x, y]];
+      let cx = x, cy = y, a = Math.random() * TAU;
+      const segs = 5 + Math.floor(Math.random() * 5);
+      for (let s = 0; s < segs; s++) {
+        a += (Math.random() - .5) * 1.4;
+        const len = 25 + Math.random() * 70;
+        cx += Math.cos(a) * len; cy += Math.sin(a) * len;
+        pts.push([cx, cy]);
+      }
+      filams.push({ pts, life: 1 });
+    }
+  }
+
+  const stars = [];
+  function shootingStar() {
+    const edge = Math.floor(Math.random() * 4);
+    let x, y, a;
+    if (edge === 0) { x = -20; y = Math.random() * H; a = Math.random() * .6 - .3; }
+    else if (edge === 1) { x = W + 20; y = Math.random() * H; a = Math.PI + Math.random() * .6 - .3; }
+    else if (edge === 2) { x = Math.random() * W; y = -20; a = Math.PI / 2 + Math.random() * .6 - .3; }
+    else { x = Math.random() * W; y = H + 20; a = -Math.PI / 2 + Math.random() * .6 - .3; }
+    stars.push({ x, y, vx: Math.cos(a) * 14, vy: Math.sin(a) * 14, life: 1 });
+    setTimeout(shootingStar, 4000 + Math.random() * 9000);
+  }
+  setTimeout(shootingStar, 3000);
+
+  const chords = [[220, 277, 330], [196, 247, 294], [262, 330, 392], [175, 220, 262]];
+  let AC = null, padOn = false, padNodes = null, analyser = null, micData = null, micOn = false;
+  function ensureAC() { AC = AC || new (window.AudioContext || window.webkitAudioContext)(); return AC; }
+  function playChord() {
+    if (!padOn) return;
+    const ac = ensureAC(), t = ac.currentTime;
+    const ch = chords[Math.floor(Math.random() * chords.length)];
+    ch.forEach((f, k) => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = 'sine'; o.frequency.value = f * 2;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(.05 / (k + 1), t + .05);
+      g.gain.exponentialRampToValueAtTime(.0001, t + 1.4);
+      o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 1.5);
+    });
+  }
+  function playRiser() {
+    if (!padOn) return;
+    const ac = ensureAC(), t = ac.currentTime;
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(80, t);
+    o.frequency.exponentialRampToValueAtTime(800, t + 1.2);
+    g.gain.setValueAtTime(.001, t);
+    g.gain.linearRampToValueAtTime(.07, t + 1);
+    g.gain.exponentialRampToValueAtTime(.0001, t + 2);
+    o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 2.1);
+  }
+  function playDrop() {
+    if (!padOn) return;
+    const ac = ensureAC(), t = ac.currentTime;
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(400, t);
+    o.frequency.exponentialRampToValueAtTime(40, t + .8);
+    g.gain.setValueAtTime(.12, t);
+    g.gain.exponentialRampToValueAtTime(.0001, t + 1);
+    o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 1.1);
+  }
+  function togglePad() {
+    const ac = ensureAC();
+    if (padOn) {
+      padNodes.g.gain.linearRampToValueAtTime(0, ac.currentTime + .6);
+      setTimeout(() => { try { padNodes.o1.stop(); padNodes.o2.stop(); } catch (e) {} }, 800);
+      padNodes = null; padOn = false;
+      return;
+    }
+    const o1 = ac.createOscillator(), o2 = ac.createOscillator(),
+          g = ac.createGain(), lp = ac.createBiquadFilter(), lfo = ac.createOscillator(), lg = ac.createGain();
+    o1.type = 'sawtooth'; o2.type = 'sawtooth';
+    o1.frequency.value = 110; o2.frequency.value = 110 * 1.005;
+    lp.type = 'lowpass'; lp.frequency.value = 420; lp.Q.value = 4;
+    lfo.frequency.value = .08; lg.gain.value = 260;
+    lfo.connect(lg).connect(lp.frequency);
+    g.gain.value = 0;
+    g.gain.linearRampToValueAtTime(.035, ac.currentTime + 2);
+    o1.connect(lp); o2.connect(lp); lp.connect(g).connect(ac.destination);
+    o1.start(); o2.start(); lfo.start();
+    padNodes = { o1, o2, g }; padOn = true;
+  }
+  document.getElementById('sound').addEventListener('click', togglePad);
+
+  async function toggleMic() {
+    if (micOn) {
+      if (micStream) { micStream.getTracks().forEach(tr => tr.stop()); micStream = null; }
+      analyser = null; micOn = false; micLevel = 0;
+      return;
+    }
+    try {
+      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const ac = ensureAC();
+      const src = ac.createMediaStreamSource(micStream);
+      analyser = ac.createAnalyser();
+      analyser.fftSize = 256;
+      micData = new Uint8Array(analyser.frequencyBinCount);
+      src.connect(analyser);
+      micOn = true;
+    } catch (e) {}
+  }
+  let micStream = null;
+  document.getElementById('mic').addEventListener('click', toggleMic);
+
+  function autoEvent() {
+    const roll = Math.random();
+    if (roll < .3) {
+      pal = (pal + 1 + Math.floor(Math.random() * (PALETTES.length - 1))) % PALETTES.length;
+      targetShift = hueShift + 360;
+    } else if (roll < .5) {
+      targetFlow = 0.0008 + Math.random() * 0.0022;
+      targetSpeed = 0.8 + Math.random() * 1.8;
+    } else if (roll < .68) {
+      burst(Math.random() * W, Math.random() * H, 1.2);
+      vortex = 1;
+      setTimeout(() => { vortex = 0; }, 4000);
+    } else if (roll < .82) {
+      blackHole(Math.random() * W, Math.random() * H);
+    } else {
+      setMode(modeIdx + 1);
+      initParticles();
+    }
+    setTimeout(autoEvent, 12000 + Math.random() * 20000);
+  }
+  setTimeout(autoEvent, 8000);
+
+  let t = 0;
+  function frame() {
+    t += 0.0035 * speed;
+    hueShift += (targetShift - hueShift) * .02;
+    flowScale += (targetFlow - flowScale) * .02;
+    speed += (targetSpeed - speed) * .02;
+    beat = (beat + .016) % TAU;
+    heat = Math.max(0, heat - .12);
+
+    if (micOn && analyser) {
+      analyser.getByteFrequencyData(micData);
+      let sum = 0;
+      for (let i = 0; i < 12; i++) sum += micData[i];
+      const lvl = sum / (12 * 255);
+      micLevel += (lvl - micLevel) * .2;
+    } else {
+      micLevel *= .95;
+    }
+    const bass = micLevel;
+
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = 'rgba(5, 2, 8, 0.07)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'lighter';
+
+    const pulse = (.82 + Math.sin(beat) * .12 + bass * .55);
+    const mx = mouse.x, my = mouse.y;
+    const cx = W / 2, cy = H / 2;
+
+    for (let i = 0; i < WELLS; i++) wellA[i] += wellS[i] * speed;
+
+    for (let i = 0; i < BOK; i++) {
+      bvx[i] += noise2(bx[i] * .001 + t, by[i] * .001) * .008;
+      bvy[i] += noise2(bx[i] * .001 - t, by[i] * .001 + 90) * .008;
+      bvx[i] *= .985; bvy[i] *= .985;
+      bx[i] += bvx[i]; by[i] += bvy[i];
+      if (bx[i] < -br[i]) bx[i] = W + br[i]; else if (bx[i] > W + br[i]) bx[i] = -br[i];
+      if (by[i] < -br[i]) by[i] = H + br[i]; else if (by[i] > H + br[i]) by[i] = -br[i];
+      const hue = rainbow ? (t * 900 + bh[i] * 360) % 360 : (PALETTES[pal].h + bh[i] * PALETTES[pal].spread + hueShift) % 360;
+      const g = ctx.createRadialGradient(bx[i], by[i], 0, bx[i], by[i], br[i] * (1 + bass * .4));
+      g.addColorStop(0, `hsla(${hue}, 80%, 60%, ${.05 * pulse})`);
+      g.addColorStop(1, 'hsla(0, 0%, 0%, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(bx[i], by[i], br[i] * (1 + bass * .4), 0, TAU); ctx.fill();
+    }
+
+    trail.push([mx, my]);
+    if (trail.length > 22) trail.shift();
+    if (mouse.active && trail.length > 2) {
+      for (let k = 1; k < trail.length; k++) {
+        const f = k / trail.length;
+        ctx.strokeStyle = `hsla(${(rainbow ? t * 900 : PALETTES[pal].h + hueShift) % 360}, 90%, 70%, ${f * .25})`;
+        ctx.lineWidth = f * 7;
+        ctx.beginPath();
+        ctx.moveTo(trail[k - 1][0], trail[k - 1][1]);
+        ctx.lineTo(trail[k][0], trail[k][1]);
+        ctx.stroke();
+      }
+    }
+
+    for (let i = 0; i < N; i++) {
+      ox[i] = px[i]; oy[i] = py[i];
+      const a = noise2(px[i] * flowScale + t * .6, py[i] * flowScale - t * .4) * TAU * 1.5;
+      vx[i] += Math.cos(a) * .12 * speed * (1 + bass * 1.5);
+      vy[i] += Math.sin(a) * .12 * speed * (1 + bass * 1.5);
+
+      if (mode === 'warp') {
+        const dx = cx - px[i], dy = cy - py[i];
+        const d = Math.sqrt(dx * dx + dy * dy) + .01;
+        vx[i] -= (dx / d) * .9; vy[i] -= (dy / d) * .9;
+      } else {
+        for (let w = 0; w < WELLS; w++) {
+          const wx = cx + Math.cos(wellA[w]) * wellR[w] * 2, wy = cy + Math.sin(wellA[w]) * wellR[w];
+          const dx = wx - px[i], dy = wy - py[i], d2 = dx * dx + dy * dy;
+          if (d2 < 90000) {
+            const d = Math.sqrt(d2) + .01;
+            const f = wellF[w] / (d + 40);
+            vx[i] += (dx / d) * f * .04; vy[i] += (dy / d) * f * .04;
+            vx[i] += (-dy / d) * f * .05; vy[i] += (dx / d) * f * .05;
+          }
+        }
+      }
+
+      if (mouse.active) {
+        const dx = mx - px[i], dy = my - py[i], d2 = dx * dx + dy * dy;
+        if (d2 < 40000) {
+          const d = Math.sqrt(d2) + .01;
+          if (mouse.down) {
+            vx[i] += (dx / d) * 1.1; vy[i] += (dy / d) * 1.1;
+            vx[i] += (-dy / d) * 1.3; vy[i] += (dx / d) * 1.3;
+          } else {
+            vx[i] += (mouse.vx * .12) * Math.exp(-d / 140);
+            vy[i] += (mouse.vy * .12) * Math.exp(-d / 140);
+          }
+        }
+      }
+      if (vortex) {
+        const dx = cx - px[i], dy = cy - py[i], d = Math.sqrt(dx * dx + dy * dy) + .01;
+        vx[i] += (-dy / d) * .5; vy[i] += (dx / d) * .5;
+        vx[i] += (dx / d) * .18; vy[i] += (dy / d) * .18;
+      }
+      for (const h of holes) {
+        const dx = h.x - px[i], dy = h.y - py[i], d = Math.sqrt(dx * dx + dy * dy) + .01;
+        if (h.phase === 0) {
+          vx[i] += (dx / d) * 1.6 * Math.exp(-d / 300);
+          vy[i] += (dy / d) * 1.6 * Math.exp(-d / 300);
+          vx[i] += (-dy / d) * 1.1 * Math.exp(-d / 300);
+          vy[i] += (dx / d) * 1.1 * Math.exp(-d / 300);
+        }
+      }
+
+      vx[i] *= .94; vy[i] *= .94;
+      px[i] += vx[i]; py[i] += vy[i];
+
+      if (mode === 'warp') {
+        const dx = px[i] - cx, dy = py[i] - cy;
+        if (dx * dx + dy * dy > Math.pow(Math.max(W, H) * .75, 2)) {
+          const an = Math.random() * TAU, r = Math.random() * 50;
+          px[i] = cx + Math.cos(an) * r; py[i] = cy + Math.sin(an) * r;
+          vx[i] *= .2; vy[i] *= .2;
+        }
+      } else {
+        if (px[i] < -20) px[i] = W + 20; else if (px[i] > W + 20) px[i] = -20;
+        if (py[i] < -20) py[i] = H + 20; else if (py[i] > H + 20) py[i] = -20;
+      }
+
+      const hue = rainbow ? (t * 1200 + ph[i] * 120) % 360 : (PALETTES[pal].h + noise2(px[i] * .004, py[i] * .004 + 50) * PALETTES[pal].spread + hueShift) % 360;
+      const alpha = (.05 + ph[i] * .1) * pulse * (1 + rainbow * .8);
+      ctx.fillStyle = `hsla(${hue}, ${PALETTES[pal].sat}%, ${55 + ph[i] * 20}%, ${alpha})`;
+      if (mode === 'warp' && (vx[i] * vx[i] + vy[i] * vy[i]) > 4) {
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineWidth = sz[i];
+        ctx.beginPath();
+        ctx.moveTo(ox[i], oy[i]);
+        ctx.lineTo(px[i], py[i]);
+        ctx.stroke();
+      } else if (sz[i] < 1.1) {
+        ctx.fillRect(px[i], py[i], sz[i] + .5, sz[i] + .5);
+      } else {
+        ctx.beginPath();
+        ctx.arc(px[i], py[i], sz[i], 0, TAU);
+        ctx.fill();
+      }
+    }
+
+    if (mode === 'web') {
+      ctx.lineWidth = .5;
+      for (let a = 0; a < WEB.length; a++) {
+        const i = WEB[a];
+        for (let b = a + 1; b < WEB.length; b++) {
+          const j = WEB[b];
+          const dx = px[i] - px[j], dy = py[i] - py[j];
+          const d2 = dx * dx + dy * dy;
+          if (d2 < 5200) {
+            const al = (1 - d2 / 5200) * .16 * pulse;
+            ctx.strokeStyle = `hsla(${(rainbow ? t * 900 : PALETTES[pal].h + hueShift + 60) % 360}, 80%, 70%, ${al})`;
+            ctx.beginPath();
+            ctx.moveTo(px[i], py[i]);
+            ctx.lineTo(px[j], py[j]);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    if (mode === 'kaleido') {
+      for (let s = 0; s < KSEG; s++) {
+        const rot = (s / KSEG) * TAU + t * 2;
+        const cosR = Math.cos(rot), sinR = Math.sin(rot);
+        for (let k = 0; k < KCOUNT; k++) {
+          const i = kIdx[k];
+          const dx = px[i] - cx, dy = py[i] - cy;
+          const rx = dx * cosR - dy * sinR + cx;
+          const ry = dx * sinR + dy * cosR + cy;
+          const hue = (rainbow ? t * 1200 : PALETTES[pal].h + hueShift + s * (360 / KSEG)) % 360;
+          ctx.fillStyle = `hsla(${hue}, ${PALETTES[pal].sat}%, 65%, ${(.03 + ph[i] * .05) * pulse})`;
+          ctx.beginPath();
+          ctx.arc(rx, ry, sz[i] * 1.3, 0, TAU);
+          ctx.fill();
+        }
+      }
+    }
+
+    holes = holes.filter(h => h.t < 130);
+    for (const h of holes) {
+      h.t++;
+      if (h.phase === 0 && h.t > 80) {
+        h.phase = 1;
+        burst(h.x, h.y, 2.2);
+      }
+      if (h.phase === 1) {
+        h.r = (h.t - 80) * 16;
+        ctx.strokeStyle = `hsla(${(PALETTES[pal].h + hueShift) % 360}, 95%, 75%, ${Math.max(0, 1 - (h.t - 80) / 50) * .7})`;
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(h.x, h.y, h.r, 0, TAU); ctx.stroke();
+      } else {
+        const rr = 10 + Math.sin(h.t * .3) * 4;
+        const g = ctx.createRadialGradient(h.x, h.y, 0, h.x, h.y, rr * 3);
+        g.addColorStop(0, 'rgba(0,0,0,1)');
+        g.addColorStop(.4, `hsla(${(PALETTES[pal].h + hueShift) % 360}, 90%, 60%, .5)`);
+        g.addColorStop(1, 'hsla(0,0%,0%,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(h.x, h.y, rr * 3, 0, TAU); ctx.fill();
+      }
+    }
+
+    for (const f of flashes) {
+      f.r += 9; f.life -= .04;
+      ctx.strokeStyle = `hsla(${(rainbow ? t * 900 : PALETTES[pal].h + hueShift) % 360}, 90%, 70%, ${f.life * .5})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(f.x, f.y, f.r, 0, TAU); ctx.stroke();
+    }
+    flashes = flashes.filter(f => f.life > 0);
+
+    filams = filams.filter(f => f.life > 0);
+    for (const f of filams) {
+      f.life -= .06;
+      ctx.strokeStyle = `hsla(${(rainbow ? t * 900 : PALETTES[pal].h + hueShift + 40) % 360}, 95%, 78%, ${f.life * .8})`;
+      ctx.lineWidth = 1.6 * f.life + .4;
+      ctx.beginPath();
+      ctx.moveTo(f.pts[0][0], f.pts[0][1]);
+      for (let k = 1; k < f.pts.length; k++) ctx.lineTo(f.pts[k][0], f.pts[k][1]);
+      ctx.stroke();
+    }
+
+    for (const s of stars) {
+      s.x += s.vx; s.y += s.vy; s.life -= .012;
+      const g = ctx.createLinearGradient(s.x - s.vx * 6, s.y - s.vy * 6, s.x, s.y);
+      g.addColorStop(0, 'hsla(0,0%,100%,0)');
+      g.addColorStop(1, `hsla(45, 100%, 85%, ${s.life * .9})`);
+      ctx.strokeStyle = g;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(s.x - s.vx * 6, s.y - s.vy * 6);
+      ctx.lineTo(s.x, s.y);
+      ctx.stroke();
+    }
+    for (let i = stars.length - 1; i >= 0; i--) {
+      if (stars[i].life <= 0) stars.splice(i, 1);
+    }
+
+    document.getElementById('meter').style.width = heat + '%';
+    requestAnimationFrame(frame);
+  }
+  frame();
+})();
+</script>
+</body>
+</html>
